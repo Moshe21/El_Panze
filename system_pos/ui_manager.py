@@ -1273,6 +1273,7 @@ class POSApp:
             date_idx = find_index(['fecha', 'fecha_hora', 'fecha_venta', 'date', 'created_at'])
             metodo_idx = find_index(['metodo_pago', 'metodo', 'payment_method', 'pago', 'forma_pago'])
             total_idx = find_index(['valor_total', 'total', 'monto', 'valor', 'amount', 'importe'])
+            direccion_idx = find_index(['direccion'])
 
             # Fallbacks si no se detectan columnas (mantener compatibilidad con esquema antiguo)
             if date_idx is None:
@@ -1281,6 +1282,8 @@ class POSApp:
                 metodo_idx = 4
             if total_idx is None:
                 total_idx = 5
+            if direccion_idx is None:
+                direccion_idx = 4
 
             # Filtrar filas por fecha (comparando prefijo YYYY-MM-DD)
             facturas_filtradas = []
@@ -1309,6 +1312,15 @@ class POSApp:
                     facturas_por_num[num] = []
                 facturas_por_num[num].append(fila)
 
+            # Division por lugar de venta: 'pago punto' literal contra el resto.
+            # Se cuenta cada factura UNA vez con su total completo, aunque el
+            # pago haya sido dividido entre varios metodos.
+            lugar = {
+                'punto': {'total': 0.0, 'cantidad': 0},
+                'domicilio': {'total': 0.0, 'cantidad': 0},
+            }
+            domicilio_sin_direccion = 0
+
             # Procesar cada factura (agrupada) una sola vez
             for num_factura, filas in facturas_por_num.items():
                 # Buscar el metodo_pago y el total entre las filas de la misma factura
@@ -1333,6 +1345,25 @@ class POSApp:
                 metodo_pago = str(metodo_pago_raw).strip() if metodo_pago_raw else ''
                 if total_factura is None:
                     total_factura = 0.0
+
+                # Clasificar la factura por lugar de venta (mismo criterio que
+                # usa DailyStatisticsWindow: 'pago punto' literal).
+                direccion_factura = ''
+                for r in filas:
+                    try:
+                        if r[direccion_idx]:
+                            direccion_factura = str(r[direccion_idx]).strip()
+                            break
+                    except Exception:
+                        pass
+                if direccion_factura.lower() == 'pago punto':
+                    lugar['punto']['total'] += total_factura
+                    lugar['punto']['cantidad'] += 1
+                else:
+                    lugar['domicilio']['total'] += total_factura
+                    lugar['domicilio']['cantidad'] += 1
+                    if not direccion_factura:
+                        domicilio_sin_direccion += 1
 
                 # Si el pago está dividido con formato METHOD|AMOUNT(+...)
                 if metodo_pago and '|' in metodo_pago and '+' in metodo_pago:
@@ -1377,6 +1408,21 @@ class POSApp:
 
             mensaje += "=" * 50 + "\n"
             mensaje += f"TOTAL GENERAL: ${suma_total:,.0f}"
+
+            # Division por lugar de venta
+            total_lugar = lugar['punto']['total'] + lugar['domicilio']['total']
+            mensaje += "\n\n" + "=" * 50 + "\n"
+            mensaje += "POR LUGAR DE VENTA\n"
+            for etiqueta, clave in (("EN EL PUNTO", 'punto'), ("DOMICILIO / OTRAS", 'domicilio')):
+                datos_l = lugar[clave]
+                pct = (datos_l['total'] / total_lugar * 100) if total_lugar else 0.0
+                mensaje += f"{etiqueta}:\n"
+                mensaje += f"  • Cantidad de ventas: {datos_l['cantidad']}\n"
+                mensaje += f"  • Total: ${datos_l['total']:,.0f}  ({pct:.0f}%)\n"
+            if domicilio_sin_direccion:
+                mensaje += (f"\nNota: {domicilio_sin_direccion} de las "
+                            f"{lugar['domicilio']['cantidad']} facturas de "
+                            "DOMICILIO no tienen direccion registrada.\n")
 
             # Totales específicos (Nequi/Daviplata/Efectivo) desde el agregado
             total_nequi = sum(v.get('total', 0) for k, v in metodos_pago.items() if (k or '').strip().lower() == 'nequi')
