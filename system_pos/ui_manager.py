@@ -11,9 +11,45 @@ from PIL import Image, ImageTk, ImageFilter, ImageColor, ImageDraw
 
 def _rounded_widget_bg(widget):
     try:
-        return widget.cget("bg")
+        color = widget.cget("bg")
     except tk.TclError:
         return PALETTE_BG1
+    # Tk puede devolver nombres simbolicos como 'systembuttonface', que PIL no
+    # entiende y hacen reventar el dibujado del boton. Se traducen a #RRGGBB.
+    try:
+        ImageColor.getrgb(color)
+        return color
+    except (ValueError, AttributeError):
+        try:
+            r, g, b = widget.winfo_rgb(color)
+            return "#%02X%02X%02X" % (r // 256, g // 256, b // 256)
+        except Exception:
+            return PALETTE_BG1
+
+
+def _enfocar_al_abrir(ventana, widget, demora=60):
+    """Deja el cursor dentro de `widget` apenas la ventana es visible.
+
+    Se usa after() y no un focus_set() directo porque al llamarlo desde el
+    __init__ el Toplevel todavia no esta mapeado y en Windows el foco se
+    pierde: la ventana aparece sin cursor y hay que hacer clic.
+    """
+    def _poner_foco():
+        try:
+            if not widget.winfo_exists():
+                return
+            widget.focus_set()
+            try:
+                widget.icursor(tk.END)   # cursor al final, si es un Entry
+            except Exception:
+                pass
+        except Exception:
+            pass
+
+    try:
+        ventana.after(demora, _poner_foco)
+    except Exception:
+        pass
 
 
 def _rounded_rect(canvas_widget, x1, y1, x2, y2, radius, **kwargs):
@@ -112,12 +148,19 @@ class RoundedButton(tk.Canvas):
 
     def __init__(self, master, text, command=None, width=120, height=34,
                  fill="#733F34", foreground="#FFFFFF",
-                 hover_fill="#5A3028", radius=11, font=("Arial", 10, "bold")):
+                 hover_fill="#5A3028", radius=11, font=("Arial", 10, "bold"),
+                 top_color=None, bottom_color=None,
+                 hover_top=None, hover_bottom=None, shadow_color=None):
         super().__init__(master, width=width, height=height, bg=_rounded_widget_bg(master),
                          highlightthickness=0, bd=0, cursor="hand2", takefocus=1)
         self.label, self.command = text, command
         self.fill_color, self.hover_fill = fill, hover_fill
         self.foreground, self.radius, self.text_font = foreground, radius, font
+        # Degradado explicito opcional. Si no se da, se calcula desde `fill`
+        # como siempre, asi que los botones existentes no cambian en nada.
+        self.top_color, self.bottom_color = top_color, bottom_color
+        self.hover_top, self.hover_bottom = hover_top, hover_bottom
+        self.shadow_color = shadow_color
         self.hovered = False
         self.pressed = False
         self.bind("<Configure>", self._draw)
@@ -134,17 +177,44 @@ class RoundedButton(tk.Canvas):
         width, height = max(8, self.winfo_width()), max(8, self.winfo_height())
         fill = self.hover_fill if self.hovered else self.fill_color
         offset = 2 if self.pressed else 0
-        top_color = _mix_color(fill, '#FFFFFF', 0.25 if self.hovered else 0.19)
-        bottom_color = _mix_color(fill, '#000000', 0.07)
+        if self.hovered:
+            top_color = self.hover_top or self.top_color
+            bottom_color = self.hover_bottom or self.bottom_color
+        else:
+            top_color, bottom_color = self.top_color, self.bottom_color
+        if not top_color:
+            top_color = _mix_color(fill, '#FFFFFF', 0.25 if self.hovered else 0.19)
+        if not bottom_color:
+            bottom_color = _mix_color(fill, '#000000', 0.07)
         surface = _gradient_button_surface(
             width, height, self.cget('bg'), top_color, bottom_color,
-            self.radius, '#321B16', self.pressed
+            self.radius, self.shadow_color or '#321B16', self.pressed
         )
         self._surface_photo = ImageTk.PhotoImage(surface)
         self.create_image(0, 0, anchor='nw', image=self._surface_photo)
         self.create_text(width / 2 + offset, (height - 3) / 2 + offset,
                          text=self.label, fill=self.foreground,
                          font=self.text_font, justify="center")
+
+    def set_palette(self, fill=None, hover_fill=None, foreground=None,
+                    top_color=None, bottom_color=None,
+                    hover_top=None, hover_bottom=None, shadow_color=None):
+        """Cambia la paleta completa del boton y lo redibuja.
+
+        Pensado para botones que alternan estado (activo / inactivo). Los
+        colores del degradado se reemplazan tal cual se reciben: pasar None
+        vuelve al calculo automatico desde `fill`.
+        """
+        if fill is not None:
+            self.fill_color = fill
+        if hover_fill is not None:
+            self.hover_fill = hover_fill
+        if foreground is not None:
+            self.foreground = foreground
+        self.top_color, self.bottom_color = top_color, bottom_color
+        self.hover_top, self.hover_bottom = hover_top, hover_bottom
+        self.shadow_color = shadow_color
+        self._draw()
 
     def _enter(self, _event):
         self.hovered = True
@@ -472,7 +542,7 @@ class POSApp:
             )
             btn.grid(row=row, column=col, padx=5, pady=5, sticky="nsew")
             col += 1
-            if col > 3:
+            if col > 4:
                 col = 0
                 row += 1
 
@@ -506,6 +576,7 @@ class POSApp:
             )
 
             canvas_window = canvas.create_window((0, 0), window=self.product_buttons_frame, anchor="nw")
+            self.product_buttons_frame.grid_columnconfigure(tuple(range(5)), weight=1)
             canvas.configure(yscrollcommand=scrollbar.set)
 
             canvas.pack(side="left", fill="both", expand=True)
@@ -756,11 +827,9 @@ class POSApp:
             )
             btn.grid(row=row, column=col, padx=5, pady=5, sticky="nsew")
             col += 1
-            if col > 3: # 4 botones por fila
+            if col > 4:
                 col = 0
                 row += 1
-        if col > 0:  # Only configure if there are columns
-            self.product_buttons_frame.grid_columnconfigure(tuple(range(col)), weight=1)
 
     def list_select_method(self):
         """Abre la lista para asignar el metodo de pago a las ventas del dia."""
@@ -1273,7 +1342,21 @@ class POSApp:
             date_idx = find_index(['fecha', 'fecha_hora', 'fecha_venta', 'date', 'created_at'])
             metodo_idx = find_index(['metodo_pago', 'metodo', 'payment_method', 'pago', 'forma_pago'])
             total_idx = find_index(['valor_total', 'total', 'monto', 'valor', 'amount', 'importe'])
+            def find_exact(nombre):
+                """Busca la columna por nombre EXACTO.
+
+                No se usa find_index para estas: acepta subcadenas y 'id' encaja
+                dentro de 'cantidad', con lo que devolvia la columna id y los
+                insumos se multiplicaban por el numero de factura.
+                """
+                try:
+                    return cols.index(nombre.lower())
+                except ValueError:
+                    return None
+
             direccion_idx = find_index(['direccion'])
+            cantidad_idx = find_exact('cantidad')
+            producto_idx = find_exact('producto')
 
             # Fallbacks si no se detectan columnas (mantener compatibilidad con esquema antiguo)
             if date_idx is None:
@@ -1284,19 +1367,58 @@ class POSApp:
                 total_idx = 5
             if direccion_idx is None:
                 direccion_idx = 4
+            if cantidad_idx is None:
+                cantidad_idx = 6
+            if producto_idx is None:
+                producto_idx = 7
 
-            # Filtrar filas por fecha (comparando prefijo YYYY-MM-DD)
+            # Filtrar por JORNADA, no por fecha de calendario.
+            # La jornada de un dia va de las 09:00 de ese dia hasta las 08:59:59
+            # del dia siguiente, para que lo vendido despues de medianoche cuente
+            # en el dia que se trabajo y no en el siguiente.
+            from datetime import datetime, timedelta
+
+            HORA_CORTE = 9  # cambiar aqui si la jornada arranca a otra hora
+
+            try:
+                inicio_jornada = datetime.strptime(fecha_str, "%Y-%m-%d").replace(hour=HORA_CORTE)
+            except Exception:
+                messagebox.showerror("Fecha inválida", "Usa el formato YYYY-MM-DD")
+                return
+            fin_jornada = inicio_jornada + timedelta(days=1)  # limite exclusivo
+
+            def _parsear_fecha(valor):
+                """Texto de la columna fecha -> datetime. None si no se puede."""
+                texto = str(valor or "").strip().replace("T", " ")
+                if not texto:
+                    return None
+                for formato in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+                    try:
+                        return datetime.strptime(texto, formato)
+                    except ValueError:
+                        continue
+                try:  # por si trae milisegundos u otra cola
+                    return datetime.strptime(texto[:19], "%Y-%m-%d %H:%M:%S")
+                except ValueError:
+                    return None
+
             facturas_filtradas = []
             for row in rows:
                 try:
-                    fecha_val = str(row[date_idx])
+                    fecha_dt = _parsear_fecha(row[date_idx])
                 except Exception:
                     continue
-                if fecha_val.startswith(fecha_str):
+                if fecha_dt is not None and inicio_jornada <= fecha_dt < fin_jornada:
                     facturas_filtradas.append(row)
 
+            # Texto legible del periodo cubierto, para mostrarlo en el resumen
+            cobertura = (f"{inicio_jornada.strftime('%d/%m/%Y %H:%M')} a "
+                         f"{(fin_jornada - timedelta(seconds=1)).strftime('%d/%m/%Y %H:%M')}")
+
             if not facturas_filtradas:
-                messagebox.showinfo("Estadísticas", f"No hay facturas registradas para {fecha_str}.")
+                messagebox.showinfo(
+                    "Estadísticas",
+                    f"No hay facturas en la jornada del {fecha_str}.\n\nPeriodo cubierto: {cobertura}")
                 return
 
             # Agrupar las filas por número de factura para procesar cada factura una sola vez
@@ -1320,6 +1442,25 @@ class POSApp:
                 'domicilio': {'total': 0.0, 'cantidad': 0},
             }
             domicilio_sin_direccion = 0
+
+            def _acumular(method, monto, es_punto):
+                """Suma un monto a un metodo de pago y, dentro de el, al lugar
+                de venta que corresponda. Devuelve el dict del metodo."""
+                if method not in metodos_pago:
+                    metodos_pago[method] = {
+                        'total': 0.0,
+                        'cantidad': 0,
+                        'facturas': [],
+                        'lugar': {'punto': {'total': 0.0, 'cantidad': 0},
+                                  'domicilio': {'total': 0.0, 'cantidad': 0}},
+                    }
+                datos_m = metodos_pago[method]
+                datos_m['total'] += monto
+                datos_m['cantidad'] += 1
+                sub = datos_m['lugar']['punto' if es_punto else 'domicilio']
+                sub['total'] += monto
+                sub['cantidad'] += 1
+                return datos_m
 
             # Procesar cada factura (agrupada) una sola vez
             for num_factura, filas in facturas_por_num.items():
@@ -1356,7 +1497,8 @@ class POSApp:
                             break
                     except Exception:
                         pass
-                if direccion_factura.lower() == 'pago punto':
+                es_punto = direccion_factura.lower() == 'pago punto'
+                if es_punto:
                     lugar['punto']['total'] += total_factura
                     lugar['punto']['cantidad'] += 1
                 else:
@@ -1380,21 +1522,14 @@ class POSApp:
                                 amount = float(part.split('|')[-1])
                             except Exception:
                                 amount = 0.0
-                        if method not in metodos_pago:
-                            metodos_pago[method] = {'total': 0.0, 'cantidad': 0, 'facturas': []}
-                        metodos_pago[method]['total'] += amount
-                        metodos_pago[method]['cantidad'] += 1
-                        metodos_pago[method]['facturas'].append((filas[0], amount))
+                        _acumular(method, amount, es_punto)['facturas'].append((filas[0], amount))
                 else:
                     method = metodo_pago or '(Sin Método)'
-                    if method not in metodos_pago:
-                        metodos_pago[method] = {'total': 0.0, 'cantidad': 0, 'facturas': []}
-                    metodos_pago[method]['total'] += total_factura
-                    metodos_pago[method]['cantidad'] += 1
-                    metodos_pago[method]['facturas'].append((filas[0], total_factura))
+                    _acumular(method, total_factura, es_punto)['facturas'].append((filas[0], total_factura))
 
             # Construir mensaje resumen
-            mensaje = f"ESTADÍSTICAS DE VENTAS - {fecha_str}\n"
+            mensaje = f"ESTADÍSTICAS DE VENTAS - JORNADA {fecha_str}\n"
+            mensaje += f"Cubre de {cobertura}\n"
             mensaje += "=" * 50 + "\n\n"
             suma_total = 0.0
             for metodo in sorted(metodos_pago.keys(), key=lambda s: s.lower()):
@@ -1404,7 +1539,14 @@ class POSApp:
                 suma_total += total
                 mensaje += f"{metodo}:\n"
                 mensaje += f"  • Cantidad de ventas: {cantidad}\n"
-                mensaje += f"  • Total: ${total:,.0f}\n\n"
+                mensaje += f"  • Total: ${total:,.0f}\n"
+                sub = datos.get('lugar')
+                if sub:
+                    mensaje += (f"      - En el punto: {sub['punto']['cantidad']} "
+                                f"(${sub['punto']['total']:,.0f})\n")
+                    mensaje += (f"      - Domicilio:   {sub['domicilio']['cantidad']} "
+                                f"(${sub['domicilio']['total']:,.0f})\n")
+                mensaje += "\n"
 
             mensaje += "=" * 50 + "\n"
             mensaje += f"TOTAL GENERAL: ${suma_total:,.0f}"
@@ -1423,6 +1565,53 @@ class POSApp:
                 mensaje += (f"\nNota: {domicilio_sin_direccion} de las "
                             f"{lugar['domicilio']['cantidad']} facturas de "
                             "DOMICILIO no tienen direccion registrada.\n")
+
+            # --- Insumos consumidos en la jornada ---
+            # Si el producto tiene receta en sembrar_stock.py se usa esa
+            # (H Doble Carne gasta 2 "Bola de carne"; hamburgesa mixta gasta
+            # 1 "Bola de carne" + 1 "pechuga"). Si no la tiene, cuenta 1 por
+            # unidad contra su propia categoria en la tabla `productos`.
+            insumos = {}
+            con_receta = 0
+            try:
+                try:
+                    from sembrar_stock import RECETAS
+                except Exception:
+                    RECETAS = []
+                recetas = {str(nom).strip().lower(): rec for _pid, nom, rec in RECETAS}
+
+                categorias = {}
+                try:
+                    for prod in db_manager.get_all_products():
+                        # (id, nombre, precio, categoria, stock)
+                        categorias[str(prod[1]).strip().lower()] = str(prod[3] or 'Sin categoría').strip()
+                except Exception:
+                    categorias = {}
+
+                for fila in facturas_filtradas:
+                    try:
+                        nombre_prod = str(fila[producto_idx] or '').strip()
+                        cant = int(float(fila[cantidad_idx] or 0))
+                    except Exception:
+                        continue
+                    if not nombre_prod or cant <= 0:
+                        continue
+                    receta = recetas.get(nombre_prod.lower())
+                    if receta:
+                        con_receta += 1
+                        for insumo, factor in receta:
+                            insumos[insumo] = insumos.get(insumo, 0) + cant * factor
+                    else:
+                        cat = categorias.get(nombre_prod.lower(), 'Sin categoría')
+                        insumos[cat] = insumos.get(cat, 0) + cant
+            except Exception as e:
+                print(f"[estadisticas] no se pudieron calcular insumos: {e}")
+
+            if insumos:
+                mensaje += "\n\n" + "=" * 50 + "\n"
+                mensaje += "INSUMOS CONSUMIDOS\n"
+                for nombre_ins in sorted(insumos, key=lambda s: (-insumos[s], s.lower())):
+                    mensaje += f"  • {nombre_ins}: {insumos[nombre_ins]}\n"
 
             # Totales específicos (Nequi/Daviplata/Efectivo) desde el agregado
             total_nequi = sum(v.get('total', 0) for k, v in metodos_pago.items() if (k or '').strip().lower() == 'nequi')
@@ -1444,7 +1633,7 @@ class POSApp:
             messagebox.showinfo("Estadísticas", mensaje)
 
             # Mostrar ventana detallada
-            DailyStatisticsWindow(self.root, metodos_pago, fecha_str)
+            DailyStatisticsWindow(self.root, metodos_pago, fecha_str, cobertura)
 
         # Abrir modal de selección de fecha
         DateSelectionModal(self.root, show_statistics_for_date)
@@ -2218,7 +2407,7 @@ class POSApp:
                 # Modal 3: Capturar observaciones de cada producto
                 def on_observations_saved(observations):
                     try:
-                        venta_id = db_manager.record_sale(total_with_shipping, items, cliente=client, metodo_pago=method_display, observaciones=observations, split_payment=split_data)
+                        venta_id = db_manager.record_sale(total_with_shipping, items, cliente=client, direccion=address, metodo_pago=method_display, observaciones=observations, split_payment=split_data)
 
                         # Recargar productos en UI para ocultar los que quedaron sin stock
                         try:
@@ -2488,6 +2677,21 @@ class POSApp:
 
 class AddressModal(tk.Toplevel):
     """Modal para seleccionar dirección de envío con autocompletado."""
+
+    # Paleta de los botones Domicilio / Punto: la misma de los botones de
+    # producto del POS. Naranja cuando el modo esta activo, marron apagado
+    # (el aspecto de "agotado") cuando no lo esta.
+    PALETA_ACTIVO = dict(
+        fill="#FFAD43", hover_fill="#FFB85B", foreground="#FFFFFF",
+        top_color="#FFAD43", bottom_color="#FF853B",
+        hover_top="#FFB85B", hover_bottom="#FF9256",
+        shadow_color="#B36F3C")
+    PALETA_INACTIVO = dict(
+        fill="#493630", hover_fill="#733F34", foreground="#694F33",
+        top_color="#493630", bottom_color="#493630",
+        hover_top="#733F34", hover_bottom="#733F34",
+        shadow_color="#493631")
+
     def __init__(self, parent, callback):
         super().__init__(parent)
         self.title("Seleccionar Dirección")
@@ -2496,7 +2700,12 @@ class AddressModal(tk.Toplevel):
         self.callback = callback
         self.selected_address = None
         self.shipping_cost = 0
-        
+        # Tipo de venta: 'domicilio' (por defecto) o 'punto'.
+        # En punto la direccion se guarda como 'pago punto', que es lo que leen
+        # las estadisticas del dia para separar punto de domicilio.
+        self.tipo_venta = tk.StringVar(value="domicilio")
+        self._cambiando_tipo = False
+
         # Cargar direcciones desde la base de datos (si está vacía, se siembran las por defecto)
         try:
             db_manager.ensure_default_addresses()
@@ -2533,7 +2742,21 @@ class AddressModal(tk.Toplevel):
                                                callback_on_change=self.on_address_changed,
                                                font=('Arial', 11), width=50)
         self.address_entry.pack(fill=tk.X, pady=5)
-        
+
+        # --- Tipo de venta: Domicilio (por defecto) o Punto ---
+        tipo_frame = ttk.Frame(main_frame)
+        tipo_frame.pack(fill=tk.X, pady=(12, 4))
+        self.btn_domicilio = RoundedButton(
+            tipo_frame, "🛵  Domicilio",
+            command=lambda: self.set_tipo_venta("domicilio"),
+            width=180, height=48, radius=14, font=('Arial', 12, 'bold'))
+        self.btn_domicilio.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+        self.btn_punto = RoundedButton(
+            tipo_frame, "🏪  Punto",
+            command=lambda: self.set_tipo_venta("punto"),
+            width=180, height=48, radius=14, font=('Arial', 12, 'bold'))
+        self.btn_punto.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=4)
+
         # Label de información (costo de envío)
         self.info_label = ttk.Label(main_frame, text="", foreground="green", font=('Arial', 10))
         self.info_label.pack(pady=10)
@@ -2550,11 +2773,85 @@ class AddressModal(tk.Toplevel):
         
         ttk.Button(button_frame, text="✓ Confirmar", command=self.confirm_address, width=20).pack(side=tk.LEFT, padx=5, fill=tk.X, expand=True)
         #ttk.Button(button_frame, text="X Cancelar", command=self.cancel, width=20).pack(side=tk.RIGHT, padx=5, fill=tk.X, expand=True)
-    
+
+        # Arrancar en Domicilio (deja los botones pintados y el estado coherente)
+        self.set_tipo_venta("domicilio")
+
+        # Enter = Confirmar
+        self.bind("<Return>", self._enter_confirma)
+        self.bind("<KP_Enter>", self._enter_confirma)
+
+        # El cursor arranca en el nombre del cliente
+        _enfocar_al_abrir(self, self.client)
+
+    def _enter_confirma(self, event=None):
+        """Enter confirma la direccion.
+
+        Si el autocompletado tiene el listado abierto, se deja que ese Enter
+        sirva para elegir la direccion y no para cerrar el modal.
+        """
+        try:
+            entry = self.address_entry
+            # Solo se cede el Enter si hay una opcion RESALTADA en el listado.
+            # Si esta abierto pero sin seleccion, el Enter confirma lo escrito;
+            # de lo contrario la tecla no haria nada y pareceria trabada.
+            if getattr(entry, 'listbox_visible', False) and entry.lb.curselection():
+                return None
+        except Exception:
+            pass
+        self.confirm_address()
+        return "break"
+
+    def set_tipo_venta(self, tipo):
+        """Alterna entre venta en el punto y domicilio.
+
+        En 'punto' se fija la direccion en 'pago punto' y se bloquea el campo,
+        para que no quede una direccion a medias contradiciendo al boton.
+        """
+        self.tipo_venta.set(tipo)
+        activo, inactivo = self.PALETA_ACTIVO, self.PALETA_INACTIVO
+
+        self._cambiando_tipo = True
+        try:
+            if tipo == "punto":
+                self.btn_punto.set_palette(**activo)
+                self.btn_domicilio.set_palette(**inactivo)
+                try:
+                    self.address_entry.var.set("")
+                    self.address_entry.config(state='disabled')
+                except Exception:
+                    pass
+                self.selected_address = "pago punto"
+                self.shipping_cost = 0
+                self.selected_label.config(text="Venta EN EL PUNTO")
+                self.info_label.config(text="Sin envío", foreground="green")
+            else:
+                self.btn_domicilio.set_palette(**activo)
+                self.btn_punto.set_palette(**inactivo)
+                try:
+                    self.address_entry.config(state='normal')
+                except Exception:
+                    pass
+                actual = ""
+                try:
+                    actual = self.address_entry.var.get().strip()
+                except Exception:
+                    pass
+                self.selected_address = actual or None
+                self.selected_label.config(
+                    text=f"Dirección seleccionada: {actual}" if actual
+                    else "Dirección seleccionada: Ninguna")
+                self.info_label.config(text="", foreground="green")
+        finally:
+            self._cambiando_tipo = False
+
     def on_address_changed(self, address):
         """Se ejecuta cuando el usuario escribe cualquier texto en el entry."""
+        # En modo punto la direccion la manda el boton, no el teclado.
+        if self._cambiando_tipo or self.tipo_venta.get() == "punto":
+            return
         address = address.strip()
-        
+
         if address:  # Si hay algo escrito
             # Actualizar el label con cualquier texto que escriba
             self.selected_label.config(text=f"Dirección seleccionada: {address}")
@@ -2584,7 +2881,13 @@ class AddressModal(tk.Toplevel):
         self.on_address_changed(address)
     
     def confirm_address(self):
-        self.callback(self.selected_address, self.shipping_cost, self.client.get())
+        # El boton manda: si esta en punto se guarda 'pago punto' pase lo que
+        # pase, para que la division de las estadisticas sea confiable.
+        if self.tipo_venta.get() == "punto":
+            direccion = "pago punto"
+        else:
+            direccion = (self.selected_address or "").strip()
+        self.callback(direccion, self.shipping_cost, self.client.get())
         self.destroy()
     
     def cancel(self):
@@ -2669,11 +2972,23 @@ class CashPaymentModal(tk.Toplevel):
         self.create_widgets()
         self.transient(parent)
         self.grab_set()
-    
+
+        # Enter = Confirmar Pago
+        self.bind("<Return>", self._enter_confirma)
+        self.bind("<KP_Enter>", self._enter_confirma)
+
+        # El cursor arranca en el monto, listo para teclear
+        _enfocar_al_abrir(self, self.amount_entry)
+
+    def _enter_confirma(self, event=None):
+        """Enter confirma el pago, igual que el boton."""
+        self.confirm_payment()
+        return "break"
+
     def create_widgets(self):
         main_frame = ttk.Frame(self)
         main_frame.pack(fill=tk.BOTH, expand=True, padx=15, pady=15)
-        
+
         ttk.Label(main_frame, text="Pago en Efectivo", font=('Arial', 16, 'bold')).pack(pady=10)
         ttk.Label(main_frame, text=f"Total a pagar: ${self.total:,.0f}".replace(",", "."), font=('Arial', 12, 'bold')).pack(pady=10)
         
@@ -2823,7 +3138,10 @@ class SplitPaymentModal(tk.Toplevel):
         
         amount_entry = ttk.Entry(self.button_frame, font=('Arial', 12), width=25)
         amount_entry.pack(pady=10, ipady=5)
+        # En el primer paso la ventana aun no esta mapeada y el focus() directo
+        # se pierde; el helper lo reintenta cuando ya es visible.
         amount_entry.focus()
+        _enfocar_al_abrir(self, amount_entry)
         
         def confirm_amount():
             try:
@@ -2856,6 +3174,15 @@ class SplitPaymentModal(tk.Toplevel):
                 messagebox.showwarning("Error", "Por favor ingresa un monto válido.")
         
         ttk.Button(self.button_frame, text="Confirmar", command=confirm_amount).pack(pady=10, ipadx=20)
+
+        # Enter = Confirmar. Se ata al entry porque confirm_amount es local a
+        # este paso y el frame se reconstruye en cada uno.
+        def _enter_confirma(_event=None):
+            confirm_amount()
+            return "break"
+
+        amount_entry.bind("<Return>", _enter_confirma)
+        amount_entry.bind("<KP_Enter>", _enter_confirma)
     
     def complete_split_payment(self):
         """Completa el pago dividido y devuelve los datos al callback."""
@@ -3507,6 +3834,9 @@ class AutocompleteEntry(ttk.Entry):
                     self.callback_on_select(valor)
                 self.lb.place_forget()
                 self.listbox_visible = False
+                # Corta la propagacion: sin esto el <Return> del modal tambien
+                # se dispararia y cerraria la ventana al elegir del listado.
+                return "break"
 
 
 
@@ -3590,14 +3920,17 @@ class ReprintModal(tk.Toplevel):
 
 class DailyStatisticsWindow(tk.Toplevel):
     """Ventana para mostrar estadísticas detalladas de ventas del día por método de pago."""
-    def __init__(self, parent, metodos_pago, fecha):
+    def __init__(self, parent, metodos_pago, fecha, cobertura=None):
         super().__init__(parent)
-        self.title("Estadísticas Detalladas del Día")
+        self.title("Estadísticas Detalladas de la Jornada")
         self.geometry("1500x900")
         self.resizable(True, True)
-        
+
         self.metodos_pago = metodos_pago
         self.fecha = fecha
+        # Periodo real que cubre la jornada (09:00 a 08:59 del dia siguiente).
+        # Opcional para no romper a quien instancie la ventana con 3 argumentos.
+        self.cobertura = cobertura
         
         self.create_widgets()
         self.transient(parent)
@@ -3681,8 +4014,11 @@ class DailyStatisticsWindow(tk.Toplevel):
         top_frame = ttk.Frame(self)
         top_frame.pack(fill=tk.X, padx=15, pady=10)
 
-        ttk.Label(top_frame, text=f"Estadísticas Detalladas - {self.fecha}", 
+        ttk.Label(top_frame, text=f"Estadísticas Detalladas - Jornada {self.fecha}",
                   font=('Arial', 16, 'bold')).pack(side=tk.LEFT)
+        if self.cobertura:
+            ttk.Label(top_frame, text=f"({self.cobertura})",
+                      font=('Arial', 10)).pack(side=tk.LEFT, padx=12)
 
         # Frame con tabs para cada método de pago
         notebook = ttk.Notebook(self)
